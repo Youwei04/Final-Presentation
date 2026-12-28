@@ -1,0 +1,1209 @@
+---
+title: "Breast Cancer Wisconsin (Diagnostic) 完整資料分析報告"
+subtitle: "115-1 機器學習課程期末專題 — 整合 EDA、降維、非監督集群與監督式分類"
+author: "章祐瑋（學號：412422050）"
+date: "2026-12-28"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    toc_float:
+      collapsed: false
+      smooth_scroll: true
+    number_sections: true
+    theme: flatly
+    highlight: tango
+    code_folding: show
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+# ==============================================================================
+# 0. 全域 chunk 設定與視覺化/路徑初始化
+# ==============================================================================
+knitr::opts_chunk$set(
+  echo = TRUE,            # 在報告中顯示 R 程式碼（便於檢閱逐行註解）
+  warning = FALSE,        # 隱藏非致命警告訊息，保持報告版面整潔
+  message = FALSE,        # 隱藏套件載入訊息
+  fig.align = "center",   # 所有圖表置中對齊
+  fig.width = 9,          # 預設圖表寬度（英吋）
+  fig.height = 5.5,       # 預設圖表高度（英吋）
+  dpi = 150               # HTML 內嵌圖表解析度
+)
+
+# 建立 outputs 資料夾，用來集中儲存高解析度圖表與彙整 CSV（供簡報直接引用）
+out_dir <- "outputs"                                  # 設定輸出資料夾名稱
+if (!dir.exists(out_dir)) {                           # 若資料夾不存在
+  dir.create(out_dir, recursive = TRUE)               # 遞迴建立該資料夾
+}
+
+# 定義全報告與簡報統一配色（沿用課程投影片深藍／青綠／橘紅專業配色）
+col_navy   <- "#0F2744"   # 主色：深海軍藍
+col_teal   <- "#0D7377"   # 良性 B／次主色：青綠色
+col_orange <- "#D95F02"   # 惡性 M／強調色：橘紅色
+col_purple <- "#5E4FA2"   # 輔助強調色：紫色
+col_slate  <- "#4A5568"   # 輔助中性灰：石板灰
+
+# 建立診斷類別對應顏色向量（B = 良性，M = 惡性）
+diag_colors <- c("B" = col_teal, "M" = col_orange)    # 良性用青綠，惡性用橘紅
+```
+
+# 專案背景與環境準備
+
+本報告選用經典醫學機器學習資料集 **Breast Cancer Wisconsin (Diagnostic) Data Set**（`archive/data.csv`），系統性整合 115-1 學期《機器學習》課程所學方法：
+
+- **探索性資料分析（EDA）**：參考 `00_EDA_intro_penguins.ipynb`
+- **降維視覺化（PCA、t-SNE、UMAP）**：參考 `01_PCA_intro_penguins_detailed.ipynb`、`02_tSNE_breast_cancer.ipynb`、`03_UMAP_and_comparison_digits.ipynb`
+- **基準與邊界分類模型（LDA、QDA、SVM）**：參考 `1019SVM/` 與 `hw1/HW1_412422050.R`
+- **決策樹與剪枝（Unpruned / Pre-pruned / 1-SE Post-pruned）**：參考 `決策樹R上機教學.pdf`
+- **集成學習與非監督集群（Random Forest、XGBoost、K-means、Hierarchical Clustering）**：參考 `1116集成學習/` 與 `隨機森林與集群分析.pdf`
+- **可重現分析結構與版本控制觀念**：參考 `1109Git&Github/`
+
+```{r packages}
+# ==============================================================================
+# 0.1 檢查並載入分析所需套件
+# ==============================================================================
+required_pkgs <- c(                                   # 定義本報告所需的全部 R 套件向量
+  "dplyr", "tidyr", "ggplot2", "GGally", "corrplot",  # 資料整理與視覺化套件
+  "caret", "MASS", "e1071",                           # 切分、評估、LDA/QDA、SVM 套件
+  "rpart", "rpart.plot",                              # 決策樹建模與樹圖繪製套件
+  "randomForest", "xgboost",                          # 隨機森林與梯度提升樹套件
+  "cluster", "Rtsne", "uwot",                         # 集群分析、t-SNE、UMAP 套件
+  "pROC", "knitr", "kableExtra"                       # ROC/AUC 計算與報表美化套件
+)
+
+missing_pkgs <- required_pkgs[                        # 找出尚未安裝的套件清單
+  !vapply(required_pkgs, requireNamespace,            # 對每個套件檢查是否可載入命名空間
+          logical(1), quietly = TRUE)                 # 回傳長度為 1 的布林值且不輸出訊息
+]
+
+if (length(missing_pkgs) > 0) {                       # 若有缺漏套件才執行安裝
+  install.packages(                                   # 從 CRAN 下載安裝缺漏套件
+    missing_pkgs,                                     # 指定要安裝的套件名稱
+    repos = "https://cloud.r-project.org"             # 指定官方 CRAN 鏡像站
+  )
+}
+
+invisible(lapply(required_pkgs, library,              # 依序載入所有套件並隱藏回傳清單
+                 character.only = TRUE))              # 以字串向量形式傳入套件名稱
+
+# 設定 ggplot2 統一簡潔主題（白底、細格線、清晰字級）
+theme_bc <- theme_minimal(base_size = 12) +           # 以 theme_minimal 為基底並設字級 12
+  theme(                                              # 微調細部視覺屬性
+    plot.title = element_text(face = "bold",          # 主標題加粗
+                              color = col_navy,       # 主標題使用深藍主色
+                              size = 14),             # 主標題字級 14
+    plot.subtitle = element_text(color = col_slate,   # 副標題使用石板灰
+                                 size = 10.5),        # 副標題字級 10.5
+    panel.grid.minor = element_blank(),               # 移除次要格線避免視覺雜訊
+    legend.position = "top"                           # 圖例統一置於圖表上方
+  )
+theme_set(theme_bc)                                   # 將 theme_bc 套用為全報告預設主題
+
+# 建立輔助函數：同時將 ggplot 圖表儲存為高解析度 PNG（供簡報嵌入）並回傳物件
+save_gg <- function(plot_obj, filename, width = 9, height = 5.5, dpi = 220) {
+  full_path <- file.path(out_dir, filename)           # 組合完整輸出檔案路徑
+  ggplot2::ggsave(                                    # 呼叫 ggsave 輸出圖檔
+    filename = full_path,                             # 指定存檔路徑
+    plot = plot_obj,                                  # 指定要輸出的 ggplot 物件
+    width = width,                                    # 設定圖片寬度（英吋）
+    height = height,                                  # 設定圖片高度（英吋）
+    dpi = dpi,                                        # 設定解析度（簡報建議 220 dpi）
+    bg = "white"                                      # 指定純白背景避免透明底變黑
+  )
+  return(plot_obj)                                    # 回傳原物件以便在 HTML 中顯示
+}
+
+# 固定全域隨機種子，確保切分、降維、集群與模型結果完全可重現
+set.seed(2026)                                        # 設定隨機種子為 2026
+```
+
+# 資料讀取與 Metadata 總覽
+
+本資料集來自美國威斯康辛大學醫院（University of Wisconsin Hospitals）的乳癌細針抽吸活檢（Fine Needle Aspirate, FNA）數位化影像特徵。每一筆資料代表一個乳房腫塊樣本，共計算 **10 種核心細胞核幾何特徵**，並對每種特徵分別彙總 **平均值（`mean`）**、**標準誤（`se`）** 與 **最大/最差值（`worst`，最大三個值的平均）**，共形成 **30 個連續數值特徵**。
+
+```{r load-data}
+# ==============================================================================
+# 1.1 讀取原始 CSV 檔案並檢視結構
+# ==============================================================================
+data_path <- "c:/輔仁大學/課程檔案/115-1/機器學習/archive/data.csv" # 指定原始資料路徑
+raw_df <- read.csv(                                   # 使用基礎函數讀取 CSV
+  file = data_path,                                   # 傳入檔案路徑
+  stringsAsFactors = FALSE,                           # 字串暫不轉 factor，保留清洗彈性
+  check.names = FALSE                                 # 保留原始欄名（例如含空格欄名）以便稽核
+)
+
+cat("原始資料維度：", nrow(raw_df), "列 x", ncol(raw_df), "欄\n") # 輸出原始列數與欄數
+cat("前 6 個欄位名稱：", paste(head(names(raw_df), 6), collapse = ", "), "\n") # 顯示前 6 欄
+cat("最後 3 個欄位名稱：", paste(tail(names(raw_df), 3), collapse = ", "), "\n") # 顯示後 3 欄
+```
+
+```{r metadata-table}
+# ==============================================================================
+# 1.2 建立 Metadata 中文說明表並輸出為表格與 CSV
+# ==============================================================================
+metadata_core <- data.frame(                          # 建立 10 項核心特徵與基本欄位說明表
+  核心欄位群組 = c(                                   # 欄位群組名稱
+    "id", "diagnosis",                                # 識別碼與目標標籤
+    "radius_*", "texture_*", "perimeter_*",           # 大小與灰階紋理特徵
+    "area_*", "smoothness_*", "compactness_*",        # 面積、平滑度與緊密度特徵
+    "concavity_*", "concave points_*",                # 凹陷嚴重度與凹點數量特徵
+    "symmetry_*", "fractal_dimension_*"               # 對稱性與碎形維度特徵
+  ),
+  統計量展開 = c(                                     # 對應的統計展開說明
+    "單一識別欄", "單一類別欄 (B/M)",                 # 非展開欄位
+    rep("mean / se / worst（各 3 欄，共 30 欄）", 10) # 10 種指標各有 3 種統計量
+  ),
+  生物幾何意義 = c(                                   # 特徵的物理/醫學意義
+    "病患樣本編號（不納入建模）",                      # id 的角色
+    "診斷結果：B = 良性 (Benign)、M = 惡性 (Malignant)", # diagnosis 的定義
+    "細胞核中心到邊界距離之平均（腫塊大小）",          # radius
+    "灰階值標準差（細胞核表面紋理均勻度）",            # texture
+    "細胞核周長（與 radius 高度線性相關）",            # perimeter
+    "細胞核面積（與 radius 平方高度相關）",            # area
+    "半徑長度局部變化（邊界平滑程度）",                # smoothness
+    "周長^2 / 面積 - 1.0（形狀緊密程度）",             # compactness
+    "輪廓凹陷部分之嚴重程度",                          # concavity
+    "輪廓凹陷部分之數量",                              # concave points
+    "細胞核形狀對稱性",                                # symmetry
+    "海岸線近似維度 - 1（邊界複雜度）"                 # fractal_dimension
+  ),
+  分析用途 = c(                                       # 在本專題中的角色
+    "稽核重複後移除", "監督式分類目標（M 為陽性）",    # id 與 diagnosis 用途
+    rep("預測特徵 / 降維與集群輸入", 10)              # 30 個連續特徵用途
+  ),
+  stringsAsFactors = FALSE                            # 避免自動轉為因子
+)
+
+write.csv(                                            # 將 metadata 說明表輸出成 CSV
+  metadata_core,                                      # 資料框物件
+  file = file.path(out_dir, "metadata_summary.csv"),  # 輸出路徑
+  row.names = FALSE,                                  # 不輸出列編號
+  fileEncoding = "UTF-8"                              # 使用 UTF-8 編碼保留繁體中文
+)
+
+kable(metadata_core, caption = "表 1：Breast Cancer Wisconsin (Diagnostic) 資料集 Metadata 總覽") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"), full_width = TRUE)
+```
+
+# 資料清洗與品質檢核
+
+資料清洗的核心原則是**先診斷、再處理、保留紀錄、避免資料洩漏**。針對 `archive/data.csv`，我們逐項檢查以下五個品質面向：
+
+1. **異常空白欄位**：檢查表頭尾端逗號是否產生全 `NA` 欄位。
+2. **重複資料與識別碼**：檢查完全重複列與重複 `id`。
+3. **缺失值（NA）稽核與填補示範**：確認實際數值欄位是否有缺失，並示範防洩漏的「僅訓練集中位數填補」流程。
+4. **真實 `0` 值辨析**：確認 `0` 值是否為合理幾何測量而非隱藏缺失值。
+5. **尺度差異與離群值檢視**：確認標準化的必要性，並用 IQR 規則檢查極端樣本。
+
+```{r data-cleaning}
+# ==============================================================================
+# 2.1 執行資料清洗與品質稽核
+# ==============================================================================
+# 步驟 A：偵測每個欄位的缺失值（NA）個數與比例
+na_counts <- colSums(is.na(raw_df))                   # 計算每一欄共有幾筆 NA
+na_df <- data.frame(                                  # 整理成方便檢視與繪圖的資料框
+  column = ifelse(names(raw_df) == "", "Unnamed_32",  # 若欄名為空字串則標記為 Unnamed_32
+                  names(raw_df)),                     # 其餘欄位維持原名稱
+  na_count = as.integer(na_counts),                   # NA 筆數（整數型態）
+  na_pct = round(100 * as.numeric(na_counts) / nrow(raw_df), 2), # NA 佔總列數百分比
+  stringsAsFactors = FALSE                            # 不轉 factor
+)
+
+# 步驟 B：找出完全空白欄位（NA 比例達 100%）並移除
+all_na_cols <- which(na_counts == nrow(raw_df))       # 取得全為 NA 的欄位索引
+cat("偵測到全空白異常欄位數量：", length(all_na_cols), "\n") # 印出異常空白欄數
+cat("異常欄位位置與名稱：第", all_na_cols, "欄 (", names(raw_df)[all_na_cols], ")\n") # 顯示欄位名稱
+
+clean_df <- raw_df[, -all_na_cols, drop = FALSE]      # 移除全空白異常欄位（預期 33 -> 32 欄）
+
+# 步驟 C：檢查完全重複列與重複 id
+dup_rows <- sum(duplicated(clean_df))                 # 計算完全重複列數
+dup_ids  <- sum(duplicated(clean_df$id))              # 計算重複 id 筆數
+cat("完全重複列數：", dup_rows, "| 重複 id 數：", dup_ids, "\n") # 印出重複檢核結果
+
+# 步驟 D：移除識別碼欄 id（避免模型誤把編號當成預測特徵）
+clean_df <- clean_df %>% dplyr::select(-id)           # 移除 id 欄（預期 32 -> 31 欄）
+
+# 步驟 E：將目標變數 diagnosis 轉為因子，固定水準順序 c("B", "M")（B 為對照、M 為陽性）
+clean_df$diagnosis <- factor(                         # 轉換 diagnosis 型態為 factor
+  trimws(clean_df$diagnosis),                         # 先去除可能的前後空白字元
+  levels = c("B", "M")                                # 明確指定水準順序
+)
+
+# 步驟 F：將含有空白的欄名正規化為底線命名（如 concave points_mean -> concave_points_mean）
+names(clean_df) <- gsub(" ", "_", names(clean_df))    # 以底線取代欄名中的空格
+
+# 步驟 G：取得 30 個數值特徵名稱並強制檢查是否皆為數值型態
+feature_cols <- setdiff(names(clean_df), "diagnosis") # 排除目標欄，取得 30 個特徵名
+for (col in feature_cols) {                           # 逐欄檢查型態
+  clean_df[[col]] <- as.numeric(clean_df[[col]])      # 確保每個特徵皆為 numeric
+}
+
+# 步驟 H：稽核清洗後的真實缺失值總數
+total_na_after <- sum(is.na(clean_df))                # 計算清洗後整張表 NA 總數
+cat("清洗後維度：", nrow(clean_df), "列 x", ncol(clean_df), "欄\n") # 印出清洗後維度
+cat("清洗後 NA 總數：", total_na_after, "\n")        # 印出清洗後 NA 總數
+
+# 步驟 I：示範防洩漏的缺失值中位數填補函數（供未來新資料含有缺失時直接套用）
+impute_median_from_train <- function(train_x, test_x) { # 接收訓練集與測試集特徵資料框
+  train_out <- train_x                                # 複製訓練集避免直接修改原物件
+  test_out  <- test_x                                 # 複製測試集避免直接修改原物件
+  for (nm in colnames(train_x)) {                     # 逐欄計算訓練集中位數並填補
+    med_val <- stats::median(train_x[[nm]], na.rm = TRUE) # 僅用訓練集估計中位數（防洩漏）
+    train_out[[nm]][is.na(train_out[[nm]])] <- med_val # 填補訓練集 NA
+    test_out[[nm]][is.na(test_out[[nm]])]   <- med_val # 以同一中位數填補測試集 NA
+  }
+  return(list(train = train_out, test = test_out))    # 回傳填補後的訓練集與測試集
+}
+
+# 步驟 J：檢查數值為 0 的欄位（辨析真實測量 0 值 vs 隱藏缺失值）
+zero_counts <- sapply(clean_df[, feature_cols], function(x) sum(x == 0, na.rm = TRUE)) # 逐欄計算 0 的筆數
+zero_df <- data.frame(                                # 建立 0 值統計表
+  feature = names(zero_counts),                       # 特徵名稱
+  zero_count = as.integer(zero_counts),               # 0 值筆數
+  stringsAsFactors = FALSE                            # 不轉 factor
+) %>% dplyr::filter(zero_count > 0)                   # 僅保留含 0 值的欄位
+
+# 步驟 K：以 IQR 規則統計各特徵離群值比例（僅偵測，不任意刪除真實腫瘤樣本）
+iqr_outliers <- sapply(clean_df[, feature_cols], function(x) { # 逐欄計算 IQR 離群筆數
+  q1 <- stats::quantile(x, 0.25, na.rm = TRUE)        # 第一四分位數 Q1
+  q3 <- stats::quantile(x, 0.75, na.rm = TRUE)        # 第三四分位數 Q3
+  iqr <- q3 - q1                                      # 四分位距 IQR
+  sum(x < (q1 - 1.5 * iqr) | x > (q3 + 1.5 * iqr))    # 統計超出上下圍欄的筆數
+})
+scale_audit <- data.frame(                            # 彙整特徵尺度與離群值檢核表
+  feature = feature_cols,                             # 特徵名稱
+  min_val = round(sapply(clean_df[, feature_cols], min), 4), # 最小值
+  median_val = round(sapply(clean_df[, feature_cols], median), 4), # 中位數
+  mean_val = round(sapply(clean_df[, feature_cols], mean), 4), # 平均值
+  sd_val = round(sapply(clean_df[, feature_cols], sd), 4), # 標準差
+  max_val = round(sapply(clean_df[, feature_cols], max), 4), # 最大值
+  iqr_outlier_n = as.integer(iqr_outliers),           # IQR 離群值筆數
+  stringsAsFactors = FALSE                            # 不轉 factor
+) %>% dplyr::arrange(desc(sd_val))                    # 依標準差由大到小排序
+
+# 建立清洗歷程摘要表並輸出 CSV
+cleaning_log <- data.frame(                           # 記錄每一步資料維度變化
+  步驟 = c(                                           # 清洗步驟名稱
+    "1. 原始讀取 archive/data.csv",                   # 原始狀態
+    "2. 移除尾端逗號全空白欄 (Unnamed: 32)",          # 移除空白欄
+    "3. 檢核重複列與重複 id (0 筆)",                  # 重複檢查
+    "4. 移除識別欄 id (不作特徵)",                    # 移除識別欄
+    "5. 確認真實 NA (0 筆) 與真實 0 值 (6 欄各 13 筆)" # 缺失與 0 值稽核
+  ),
+  列數 = c(nrow(raw_df), nrow(raw_df), nrow(raw_df), nrow(clean_df), nrow(clean_df)), # 列數變化
+  欄數 = c(ncol(raw_df), ncol(raw_df) - length(all_na_cols), ncol(raw_df) - length(all_na_cols), ncol(clean_df), ncol(clean_df)), # 欄數變化
+  處理說明 = c(                                       # 處理邏輯說明
+    "CSV 表頭結尾多一個逗號，自動產生第 33 欄空白欄", # 說明 1
+    "整欄 569/569 皆為 NA，直接刪除",                 # 說明 2
+    "無重複樣本，無須剔除",                           # 說明 3
+    "病患編號無醫學預測意義，避免過擬合",             # 說明 4
+    "凹陷特徵 0 代表平滑凸形細胞核；另備防洩漏中位數填補函數" # 說明 5
+  ),
+  stringsAsFactors = FALSE                            # 不轉 factor
+)
+
+write.csv(cleaning_log, file.path(out_dir, "cleaning_log.csv"), row.names = FALSE, fileEncoding = "UTF-8") # 輸出清洗歷程
+write.csv(scale_audit,  file.path(out_dir, "feature_scale_audit.csv"), row.names = FALSE, fileEncoding = "UTF-8") # 輸出尺度檢核表
+write.csv(clean_df,     file.path(out_dir, "breast_cancer_clean.csv"), row.names = FALSE) # 輸出清洗後資料
+
+kable(cleaning_log, caption = "表 2：資料清洗歷程與維度稽核紀錄") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"), full_width = TRUE)
+```
+
+```{r fig01-cleaning}
+# ==============================================================================
+# 2.2 視覺化資料品質稽核：缺失值欄位與真實 0 值欄位
+# ==============================================================================
+# 挑選缺失值異常欄與數值含 0 值的代表欄位繪製稽核圖
+audit_plot_df <- rbind(                               # 合併 NA 檢核與 0 值檢核結果
+  data.frame(                                         # 全空白欄 NA 筆數
+    label = "Unnamed: 32\n(異常空白欄，已移除)",      # Y 軸顯示名稱
+    count = as.integer(sum(is.na(raw_df[[all_na_cols[1]]]))), # 569 筆 NA
+    type = "缺失值 NA (須移除欄)"                     # 分類標籤
+  ),
+  data.frame(                                         # 真實 0 值欄位
+    label = zero_df$feature,                          # 6 個凹陷相關特徵名稱
+    count = zero_df$zero_count,                       # 各 13 筆 0 值
+    type = "真實幾何 0 值 (保留)"                     # 分類標籤
+  )
+)
+
+p_clean <- ggplot(audit_plot_df,                      # 建立 ggplot 物件
+                  aes(x = reorder(label, count),      # 依筆數排序欄位
+                      y = count,                      # Y 軸為筆數
+                      fill = type)) +                 # 依類型著色
+  geom_col(width = 0.65) +                            # 繪製長條圖
+  geom_text(aes(label = paste0(count, " 筆")),        # 在長條末端標示筆數
+            hjust = -0.1, size = 3.6, fontface = "bold") + # 微調文字位置與粗體
+  coord_flip() +                                      # 轉為橫向長條圖方便閱讀長欄名
+  scale_fill_manual(values = c(                       # 手動指定兩種狀態顏色
+    "缺失值 NA (須移除欄)" = col_orange,              # 異常 NA 用橘紅警示
+    "真實幾何 0 值 (保留)" = col_teal                 # 真實 0 值用青綠標記
+  )) +
+  scale_y_continuous(limits = c(0, 660)) +            # 預留右側空間放文字標籤
+  labs(                                               # 設定標題與軸標籤
+    title = "資料品質稽核：缺失值欄位 vs. 真實 0 值欄位", # 主標題
+    subtitle = "僅 Unnamed: 32 為全缺失異常欄；凹陷特徵的 13 筆 0 值屬平滑細胞核之真實測量", # 副標題
+    x = NULL, y = "樣本筆數（總數 N = 569）", fill = NULL # 軸標籤與圖例
+  )
+
+save_gg(p_clean, "fig01_cleaning_missing.png", width = 9, height = 4.6) # 存檔並顯示
+```
+
+# 探索性資料分析（EDA）與統計檢定
+
+```{r fig02-class-dist}
+# ==============================================================================
+# 3.1 目標變數 diagnosis 分布長條圖
+# ==============================================================================
+class_df <- clean_df %>%                              # 使用清洗後資料
+  dplyr::count(diagnosis) %>%                         # 統計 B 與 M 各自筆數
+  dplyr::mutate(                                      # 新增比例與中文標籤欄
+    pct = 100 * n / sum(n),                           # 計算百分比
+    label_zh = ifelse(diagnosis == "B", "B：良性 (Benign)", "M：惡性 (Malignant)"), # 中文類別名
+    text_lbl = sprintf("%d 筆\n(%.1f%%)", n, pct)     # 柱頂文字標籤
+  )
+
+p_cls <- ggplot(class_df, aes(x = label_zh, y = n, fill = diagnosis)) + # 建立圖表
+  geom_col(width = 0.55) +                            # 繪製長條圖
+  geom_text(aes(label = text_lbl), vjust = -0.3,      # 在柱頂標註筆數與百分比
+            size = 4.2, fontface = "bold", color = col_navy) + # 設定文字樣式
+  scale_fill_manual(values = diag_colors) +           # 套用良性/惡性統一配色
+  scale_y_continuous(limits = c(0, 420)) +            # 拉高 Y 軸上限避免文字裁切
+  theme(legend.position = "none") +                   # X 軸已清楚標示類別，隱藏多餘圖例
+  labs(                                               # 設定圖表標題與軸名稱
+    title = "目標變數分布：良性（B）vs. 惡性（M）腫瘤樣本數", # 主標題
+    subtitle = "良性佔 62.7%、惡性佔 37.3%，屬輕度不平衡，建模須採分層切分並關注惡性召回率", # 副標題
+    x = "病理診斷結果", y = "樣本筆數"                 # 軸標籤
+  )
+
+save_gg(p_cls, "fig02_class_distribution.png", width = 7.5, height = 4.8) # 存檔並顯示
+```
+
+```{r eda-tests}
+# ==============================================================================
+# 3.2 核心 10 項 mean 特徵的組間差異檢定（Welch t-test & Wilcoxon）
+# ==============================================================================
+mean_cols <- grep("_mean$", feature_cols, value = TRUE) # 篩選所有結尾為 _mean 的 10 個欄位
+
+test_results <- lapply(mean_cols, function(col) {     # 逐欄執行統計檢定
+  x_b <- clean_df[[col]][clean_df$diagnosis == "B"]   # 取出良性組數值
+  x_m <- clean_df[[col]][clean_df$diagnosis == "M"]   # 取出惡性組數值
+  wt  <- stats::wilcox.test(x_m, x_b)                 # 無母數 Wilcoxon rank-sum 檢定
+  tt  <- stats::t.test(x_m, x_b)                      # Welch 雙樣本 t 檢定（不假設等變異）
+  data.frame(                                         # 整理單列檢定結果
+    feature = col,                                    # 特徵名稱
+    mean_B = round(mean(x_b), 4),                     # 良性組平均值
+    mean_M = round(mean(x_m), 4),                     # 惡性組平均值
+    diff_M_minus_B = round(mean(x_m) - mean(x_b), 4), # 惡性減良性差異
+    welch_t = round(unname(tt$statistic), 2),         # t 統計量
+    t_pvalue = signif(tt$p.value, 3),                 # t 檢定 p 值
+    wilcox_pvalue = signif(wt$p.value, 3),            # Wilcoxon 檢定 p 值
+    stringsAsFactors = FALSE                          # 不轉 factor
+  )
+}) %>% dplyr::bind_rows() %>%                         # 合併為完整檢定結果表
+  dplyr::mutate(                                      # 加入 Bonferroni 多重檢定校正欄位
+    adj_p_bonf = signif(pmin(wilcox_pvalue * length(mean_cols), 1), 3) # 校正後 p 值上限為 1
+  ) %>%
+  dplyr::arrange(desc(abs(welch_t)))                  # 依 |t| 由大到小排序（區辨力最強在前）
+
+write.csv(test_results, file.path(out_dir, "eda_group_tests.csv"), row.names = FALSE) # 輸出 CSV
+
+kable(test_results, caption = "表 3：10 項 mean 細胞核特徵之良性 vs. 惡性組間統計檢定") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"), full_width = TRUE)
+```
+
+```{r fig03-eda-boxplots, fig.width=10.5, fig.height=6.2}
+# ==============================================================================
+# 3.3 區辨力最強前 6 項特徵之良性 vs. 惡性箱形圖
+# ==============================================================================
+top6_cols <- head(test_results$feature, 6)            # 取 |t| 最大的前 6 個 mean 特徵
+eda_long <- clean_df %>%                              # 由寬表格轉成長表格供 facet 繪圖
+  dplyr::select(diagnosis, dplyr::all_of(top6_cols)) %>% # 選取診斷與前 6 特徵
+  tidyr::pivot_longer(                                # 寬轉長
+    cols = -diagnosis,                                # 保留 diagnosis 不堆疊
+    names_to = "feature",                             # 原欄名存入 feature 欄
+    values_to = "value"                               # 數值存入 value 欄
+  )
+
+p_box <- ggplot(eda_long, aes(x = diagnosis, y = value, fill = diagnosis)) + # 建立箱形圖
+  geom_boxplot(alpha = 0.85, outlier.size = 1.2) +    # 繪製箱形圖並縮小離群點
+  facet_wrap(~ feature, scales = "free_y", ncol = 3) + # 依特徵分面且各自使用 Y 軸尺度
+  scale_fill_manual(                                  # 指定良性與惡性配色
+    values = diag_colors,                             # 使用統一配色
+    labels = c("B" = "良性 (B)", "M" = "惡性 (M)")    # 圖例顯示中文
+  ) +
+  labs(                                               # 設定標題與標籤
+    title = "區辨力前 6 名 mean 特徵之良性 vs. 惡性分布比較", # 主標題
+    subtitle = "惡性腫瘤（M）在凹點、周長、半徑、面積等指標均顯著高於良性（校正後 p < 0.001）", # 副標題
+    x = "病理診斷結果", y = "特徵量測值（原尺度）", fill = "診斷類別" # 標籤
+  )
+
+save_gg(p_box, "fig03_eda_boxplots.png", width = 10.5, height = 6.2) # 存檔並顯示
+```
+
+```{r fig04-eda-density, fig.width=10.5, fig.height=4.8}
+# ==============================================================================
+# 3.4 代表性特徵密度分布圖（觀察類別重疊程度）
+# ==============================================================================
+dens_cols <- c("concave_points_mean", "radius_mean", "texture_mean") # 挑選三種不同型態特徵
+dens_long <- clean_df %>%                             # 轉成長格式
+  dplyr::select(diagnosis, dplyr::all_of(dens_cols)) %>% # 選取欄位
+  tidyr::pivot_longer(cols = -diagnosis, names_to = "feature", values_to = "value") # 寬轉長
+
+p_dens <- ggplot(dens_long, aes(x = value, fill = diagnosis, color = diagnosis)) + # 建立密度圖
+  geom_density(alpha = 0.35, linewidth = 0.8) +       # 繪製半透明密度曲線
+  facet_wrap(~ feature, scales = "free", ncol = 3) +  # 依特徵分面，自由調整 X/Y 軸
+  scale_fill_manual(values = diag_colors, labels = c("B" = "良性 (B)", "M" = "惡性 (M)")) + # 填色
+  scale_color_manual(values = diag_colors, labels = c("B" = "良性 (B)", "M" = "惡性 (M)")) + # 邊線色
+  labs(                                               # 標題與軸標籤
+    title = "三項代表性特徵之核密度分布與類別重疊度", # 主標題
+    subtitle = "concave_points_mean 分離最明確；texture_mean 重疊區域較大，需多變數共同判斷", # 副標題
+    x = "量測值", y = "機率密度", fill = "診斷類別", color = "診斷類別" # 標籤
+  )
+
+save_gg(p_dens, "fig04_eda_density.png", width = 10.5, height = 4.6) # 存檔並顯示
+```
+
+```{r fig05-corr, fig.width=9.5, fig.height=8.2}
+# ==============================================================================
+# 3.5 30 個數值特徵相關性熱圖（檢視共線性結構）
+# ==============================================================================
+corr_mat <- stats::cor(clean_df[, feature_cols])      # 計算 30 x 30 皮爾森相關係數矩陣
+
+# 將高解析度相關熱圖輸出成 PNG（供簡報嵌入）
+png(file.path(out_dir, "fig05_correlation_heatmap.png"), # 設定存檔路徑
+    width = 1800, height = 1600, res = 220)           # 設定高解析度像素尺寸
+corrplot::corrplot(                                   # 使用 corrplot 繪製熱圖
+  corr_mat,                                           # 傳入相關矩陣
+  method = "color",                                   # 以色塊填滿呈現
+  type = "lower",                                     # 僅顯示下三角避免重複資訊
+  order = "hclust",                                   # 依階層式聚類重排欄位順序，凸顯高度相關區塊
+  tl.col = col_navy,                                  # 欄位標籤文字顏色
+  tl.cex = 0.62,                                      # 欄位標籤字級
+  col = colorRampPalette(c(col_teal, "white", col_orange))(200), # 青綠-白-橘紅漸層色盤
+  title = "30 項細胞核特徵相關係數熱圖（階層聚類排序）", # 圖表標題
+  mar = c(0, 0, 2, 0)                                 # 保留上方標題邊距
+)
+invisible(dev.off())                                  # 關閉圖片裝置
+
+# 在 HTML 報告中同步繪製顯示
+corrplot::corrplot(
+  corr_mat, method = "color", type = "lower", order = "hclust",
+  tl.col = col_navy, tl.cex = 0.65,
+  col = colorRampPalette(c(col_teal, "white", col_orange))(200),
+  title = "30 項細胞核特徵相關係數熱圖（階層聚類排序）",
+  mar = c(0, 0, 2, 0)
+)
+```
+
+> **統計解讀**：`radius`、`perimeter` 與 `area`（含 `mean` / `worst` / `se`）之間存在極高正相關（r > 0.90），屬典型**多重共線性**。這解釋了為何後續進行 **PCA 降維**能以極少主成分保留絕大部分變異，也提醒我們解讀線性模型或單一特徵重要性時須格外謹慎。
+
+# 降維分析與視覺化比較（PCA / t-SNE / UMAP）
+
+由於 30 維空間無法直接以肉眼觀察，本章節依課程教學順序比較**線性降維（PCA）**與兩種**非線性降維（t-SNE、UMAP）**。所有降維前均先進行 **Z-score 標準化（`scale()`）**，避免大尺度特徵（如 `area_worst`）主導距離計算。
+
+```{r pca-analysis}
+# ==============================================================================
+# 4.1 PCA 主成分分析（Z-score 標準化後進行）
+# ==============================================================================
+X_all <- as.matrix(clean_df[, feature_cols])          # 取出全部 30 維特徵矩陣
+X_all_scaled <- scale(X_all)                          # 對全資料做 Z-score 標準化（僅供探索性降維視覺化）
+
+pca_all <- stats::prcomp(X_all_scaled, center = FALSE, scale. = FALSE) # 已標準化，直接執行 PCA
+var_exp <- (pca_all$sdev^2) / sum(pca_all$sdev^2)     # 計算各主成分解釋變異比例
+cum_var <- cumsum(var_exp)                            # 計算累積解釋變異比例
+pc95_all <- which(cum_var >= 0.95)[1]                 # 找出累積變異達 95% 所需最少主成分數
+
+pca_var_df <- data.frame(                             # 建立 Scree Plot 繪圖資料框
+  PC = 1:15,                                          # 顯示前 15 個主成分
+  var_pct = 100 * var_exp[1:15],                      # 單一主成分解釋變異 %
+  cum_pct = 100 * cum_var[1:15]                       # 累積解釋變異 %
+)
+
+p_scree <- ggplot(pca_var_df, aes(x = PC)) +          # 建立雙層視覺化圖表
+  geom_col(aes(y = var_pct), fill = col_teal, alpha = 0.85, width = 0.65) + # 單一主成分長條
+  geom_line(aes(y = cum_pct), color = col_orange, linewidth = 1.1) + # 累積變異折線
+  geom_point(aes(y = cum_pct), color = col_orange, size = 2.4) +     # 折線資料點
+  geom_hline(yintercept = 95, linetype = "dashed", color = col_navy) + # 95% 參考虛線
+  annotate("text", x = 11.5, y = 90.5,                # 標註 95% 門檻文字
+           label = sprintf("累積達 95%%：前 %d 個主成分", pc95_all), # 動態填入數量
+           color = col_navy, fontface = "bold", size = 3.8) +
+  scale_x_continuous(breaks = 1:15) +                 # X 軸整數刻度
+  scale_y_continuous(limits = c(0, 105)) +            # Y 軸範圍 0–105%
+  labs(                                               # 標題與軸標籤
+    title = "PCA 主成分解釋變異與累積變異圖（Scree Plot）", # 主標題
+    subtitle = sprintf("PC1 解釋 %.1f%%、PC2 解釋 %.1f%%（合計 %.1f%%）", # 動態填入前兩主成分變異
+                       100 * var_exp[1], 100 * var_exp[2], 100 * cum_var[2]),
+    x = "主成分編號（PC）", y = "解釋變異百分比（%）"   # 軸標籤
+  )
+
+save_gg(p_scree, "fig06_pca_scree.png", width = 9, height = 4.8) # 存檔並顯示
+```
+
+```{r fig07-pca-loadings, fig.width=10, fig.height=5}
+# ==============================================================================
+# 4.2 PC1 / PC2 載荷量（Loadings）Top 特徵貢獻圖
+# ==============================================================================
+loadings_df <- data.frame(                            # 整理前兩個主成分的旋轉矩陣
+  feature = rownames(pca_all$rotation),               # 特徵名稱
+  PC1 = pca_all$rotation[, 1],                        # PC1 載荷量
+  PC2 = pca_all$rotation[, 2],                        # PC2 載荷量
+  stringsAsFactors = FALSE                            # 不轉 factor
+)
+
+top_pc1 <- loadings_df %>%                            # 取 PC1 絕對值前 10 大貢獻特徵
+  dplyr::slice_max(order_by = abs(PC1), n = 10) %>%   # 選出前 10 名
+  dplyr::mutate(comp = "PC1（腫瘤大小與凹陷嚴重度）", val = PC1) # 標記所屬主成分
+
+top_pc2 <- loadings_df %>%                            # 取 PC2 絕對值前 10 大貢獻特徵
+  dplyr::slice_max(order_by = abs(PC2), n = 10) %>%   # 選出前 10 名
+  dplyr::mutate(comp = "PC2（邊界複雜度與碎形維度）", val = PC2) # 標記所屬主成分
+
+load_plot_df <- dplyr::bind_rows(top_pc1, top_pc2)    # 合併兩個主成分資料
+
+p_load <- ggplot(load_plot_df,                        # 建立橫向長條圖
+                 aes(x = reorder(feature, abs(val)),  # 依貢獻絕對值排序
+                     y = val,                         # Y 軸為正負載荷量
+                     fill = val > 0)) +               # 依正負方向著色
+  geom_col(width = 0.65) +                            # 繪製長條
+  coord_flip() +                                      # 橫向排列
+  facet_wrap(~ comp, scales = "free_y") +             # 左右分面呈現 PC1 與 PC2
+  scale_fill_manual(values = c("TRUE" = col_teal, "FALSE" = col_orange), guide = "none") + # 正負色盤
+  labs(                                               # 標題與軸標籤
+    title = "PCA 前兩主成分之 Top 10 特徵載荷量（Loadings）", # 主標題
+    subtitle = "PC1 主要反映細胞核整體大小與凹陷程度；PC2 主要區分邊界複雜度與碎形維度", # 副標題
+    x = NULL, y = "載荷係數（Loading）"                # 軸標籤
+  )
+
+save_gg(p_load, "fig08_pca_loadings.png", width = 10, height = 4.9) # 存檔並顯示
+```
+
+```{r tsne-umap, fig.width=11, fig.height=4.4}
+# ==============================================================================
+# 4.3 t-SNE 敏感度分析（perplexity = 10 / 30 / 50）與 UMAP 降維
+# ==============================================================================
+# 依課程提醒：t-SNE 與 UMAP 具隨機性，必須固定種子並檢視超參數敏感度
+perplexities <- c(10, 30, 50)                         # 設定三種測試用 perplexity
+tsne_list <- lapply(perplexities, function(pp) {      # 逐一執行 t-SNE
+  set.seed(2026)                                      # 固定種子確保可比較
+  res <- Rtsne::Rtsne(                                # 呼叫 Rtsne 進行非線性嵌入
+    X_all_scaled,                                     # 輸入標準化後的 30 維特徵
+    dims = 2,                                         # 降至 2 維
+    perplexity = pp,                                  # 指定鄰近點數超參數
+    pca = TRUE,                                       # 依慣例先做 PCA 加速降噪
+    check_duplicates = FALSE,                         # 本資料無重複列，關閉檢查加快速度
+    verbose = FALSE                                   # 不輸出迭代進度訊息
+  )
+  data.frame(                                         # 整理 2D 座標
+    Dim1 = res$Y[, 1], Dim2 = res$Y[, 2],             # t-SNE 軸 1、2
+    diagnosis = clean_df$diagnosis,                   # 僅供事後上色對照，未輸入演算
+    perplexity = paste0("perplexity = ", pp)          # 分面標籤
+  )
+})
+tsne_all_df <- dplyr::bind_rows(tsne_list)            # 合併三種參數結果
+
+p_tsne_pp <- ggplot(tsne_all_df, aes(x = Dim1, y = Dim2, color = diagnosis)) + # 繪製比較圖
+  geom_point(alpha = 0.72, size = 1.6) +              # 繪製散佈點
+  facet_wrap(~ perplexity, scales = "free", ncol = 3) + # 三欄並排顯示
+  scale_color_manual(values = diag_colors, labels = c("B" = "良性 (B)", "M" = "惡性 (M)")) + # 顏色
+  labs(                                               # 標題與軸標籤
+    title = "t-SNE 參數敏感度比較（perplexity = 10 / 30 / 50）", # 主標題
+    subtitle = "提醒：t-SNE 適合觀察局部分群，不可過度解讀群間距離與群體視覺大小", # 課程警語
+    x = "t-SNE Dim 1", y = "t-SNE Dim 2", color = "診斷類別" # 標籤
+  )
+
+save_gg(p_tsne_pp, "fig09_tsne_perplexity.png", width = 11, height = 4.3) # 存檔並顯示
+
+# 執行 UMAP 降維（n_neighbors = 15, min_dist = 0.1）
+set.seed(2026)                                        # 固定隨機種子
+umap_res <- uwot::umap(                               # 呼叫 uwot::umap
+  X_all_scaled,                                       # 輸入標準化特徵
+  n_neighbors = 15,                                   # 鄰近點數設定為預設 15
+  min_dist = 0.1,                                     # 點間最小距離 0.1
+  n_components = 2,                                   # 降至 2 維
+  verbose = FALSE                                     # 關閉冗長輸出
+)
+
+# 建立 PCA vs t-SNE (perplexity=30) vs UMAP 三法並排比較資料框
+dimred_df <- dplyr::bind_rows(                        # 垂直合併三種降維座標
+  data.frame(Dim1 = pca_all$x[, 1], Dim2 = pca_all$x[, 2], # PCA 前兩主成分
+             diagnosis = clean_df$diagnosis, method = "PCA（線性，保留全域變異）"),
+  tsne_list[[2]] %>% dplyr::transmute(                # t-SNE (perplexity = 30)
+    Dim1, Dim2, diagnosis, method = "t-SNE（非線性，perplexity=30）"),
+  data.frame(Dim1 = umap_res[, 1], Dim2 = umap_res[, 2], # UMAP
+             diagnosis = clean_df$diagnosis, method = "UMAP（非線性，n_neighbors=15）")
+) %>% dplyr::mutate(                                  # 固定顯示順序為 PCA -> t-SNE -> UMAP
+  method = factor(method, levels = c(
+    "PCA（線性，保留全域變異）",
+    "t-SNE（非線性，perplexity=30）",
+    "UMAP（非線性，n_neighbors=15）"
+  ))
+)
+
+p_dimred <- ggplot(dimred_df, aes(x = Dim1, y = Dim2, color = diagnosis)) + # 建立三法並排圖
+  geom_point(alpha = 0.72, size = 1.6) +              # 繪製散佈點
+  facet_wrap(~ method, scales = "free", ncol = 3) +   # 三欄並排，獨立座標軸
+  scale_color_manual(values = diag_colors, labels = c("B" = "良性 (B)", "M" = "惡性 (M)")) + # 配色
+  labs(                                               # 標題與軸標籤
+    title = "三種降維方法視覺化並排比較：PCA vs. t-SNE vs. UMAP", # 主標題
+    subtitle = "三者皆能清楚呈現良性與惡性之主結構分離，但僅 PCA 座標與群間距離具嚴格線性解釋性", # 副標題
+    x = "維度 1", y = "維度 2", color = "診斷類別"     # 軸標籤
+  )
+
+save_gg(p_dimred, "fig10_dimred_comparison.png", width = 11.2, height = 4.5) # 存檔並顯示
+
+# 同時單獨儲存一份 PCA 2D 圖（方便簡報獨立引用）
+p_pca2d <- ggplot(data.frame(PC1 = pca_all$x[, 1], PC2 = pca_all$x[, 2], diagnosis = clean_df$diagnosis),
+                  aes(x = PC1, y = PC2, color = diagnosis)) +
+  geom_point(alpha = 0.75, size = 2.0) +              # 繪製樣本點
+  scale_color_manual(values = diag_colors, labels = c("B" = "良性 (B)", "M" = "惡性 (M)")) + # 配色
+  labs(                                               # 標籤
+    title = "PCA 前兩主成分散佈圖（PC1 vs. PC2）",    # 主標題
+    subtitle = sprintf("共解釋 %.1f%% 總變異，線性邊界即具備良好區辨能力", 100 * cum_var[2]), # 副標題
+    x = sprintf("PC1 (%.1f%%)", 100 * var_exp[1]),    # X 軸標示變異比例
+    y = sprintf("PC2 (%.1f%%)", 100 * var_exp[2]),    # Y 軸標示變異比例
+    color = "診斷類別"                                # 圖例名
+  )
+invisible(save_gg(p_pca2d, "fig07_pca_scatter.png", width = 8.2, height = 5.0)) # 存檔
+```
+
+# 非監督式集群分析（不使用 `diagnosis` 建群）
+
+延續《隨機森林與集群分析》課程設計，我們在**完全遮蔽病理標籤 `diagnosis`** 的前提下，僅使用 30 項形態特徵進行分群，並比較 **Z-score 標準化**與**未標準化原尺度**對距離與輪廓係數的敏感度。
+
+```{r clustering, fig.width=10, fig.height=4.5}
+# ==============================================================================
+# 5.1 K-means 群數選擇（WSS 手肘圖與平均輪廓係數 Silhouette）
+# ==============================================================================
+d_scaled <- stats::dist(X_all_scaled, method = "euclidean") # 計算標準化空間之歐氏距離矩陣
+ks <- 2:6                                             # 評估候選群數 K = 2 到 6
+
+km_fits <- lapply(ks, function(k) {                   # 對每個 K 執行 K-means
+  set.seed(2026)                                      # 固定種子
+  stats::kmeans(X_all_scaled, centers = k, nstart = 50, iter.max = 100) # 嘗試 50 組隨機起始點
+})
+
+wss_vals <- vapply(km_fits, function(m) m$tot.withinss, numeric(1)) # 收集群內平方和 WSS
+sil_vals <- vapply(km_fits, function(m) {             # 收集各 K 之平均輪廓係數
+  mean(cluster::silhouette(m$cluster, d_scaled)[, "sil_width"]) # 計算所有樣本平均 sil_width
+}, numeric(1))
+
+k_summary <- data.frame(                              # 建立群數比較摘要表
+  K = ks,                                             # 群數
+  WSS = round(wss_vals, 2),                           # 群內平方和
+  Mean_Silhouette = round(sil_vals, 4)                # 平均輪廓係數
+)
+write.csv(k_summary, file.path(out_dir, "kmeans_k_summary.csv"), row.names = FALSE) # 輸出 CSV
+
+# 繪製 WSS 與 Silhouette 雙圖
+p_wss <- ggplot(k_summary, aes(x = K, y = WSS)) +     # WSS 手肘圖
+  geom_line(color = col_teal, linewidth = 1.1) +      # 折線
+  geom_point(color = col_teal, size = 3) +            # 資料點
+  scale_x_continuous(breaks = ks) +                   # X 軸整數刻度
+  labs(title = "WSS 群內平方和（手肘圖）", x = "群數 K", y = "Total Within-Cluster SS")
+
+p_sil <- ggplot(k_summary, aes(x = K, y = Mean_Silhouette)) + # 平均輪廓係數圖
+  geom_line(color = col_orange, linewidth = 1.1) +    # 折線
+  geom_point(color = col_orange, size = 3) +          # 資料點
+  scale_x_continuous(breaks = ks) +                   # X 軸整數刻度
+  labs(title = "平均輪廓係數（Silhouette）", x = "群數 K", y = "Mean Silhouette Width")
+
+p_k_both <- gridExtra::grid.arrange(p_wss, p_sil, ncol = 2) # 左右並排兩張評估圖
+ggsave(file.path(out_dir, "fig11_kmeans_elbow_sil.png"), # 存檔 PNG
+       plot = p_k_both, width = 10, height = 4.4, dpi = 220, bg = "white")
+
+# 尺度敏感度測試：標準化 Z vs. 原尺度 X（均於共同 Z 距離下計算輪廓係數）
+set.seed(2026)                                        # 固定種子
+km_raw_2 <- stats::kmeans(X_all, centers = 2, nstart = 50, iter.max = 100) # 用原尺度分兩群
+sil_std_2 <- sil_vals[1]                              # 標準化 K=2 的輪廓係數
+sil_raw_on_z <- mean(cluster::silhouette(km_raw_2$cluster, d_scaled)[, "sil_width"]) # 原尺度分群於 Z 距離下評估
+
+scale_sens_df <- data.frame(                          # 整理尺度敏感度對照表
+  建群尺度 = c("Z-score 標準化特徵", "未標準化原尺度特徵"), # 建群輸入資料
+  評估距離 = c("共同 Z 距離", "共同 Z 距離"),         # 統一評估空間
+  平均輪廓係數 = c(round(sil_std_2, 4), round(sil_raw_on_z, 4)) # 輪廓係數結果
+)
+
+kable(scale_sens_df, caption = "表 4：K-means (K=2) 尺度敏感度比較（標準化 vs. 原尺度）") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"), full_width = FALSE)
+
+# 階層式集群（Ward.D2）與樹狀圖繪製
+hc_ward <- stats::hclust(d_scaled, method = "ward.D2") # 建立 Ward.D2 階層式集群
+hc_k2   <- stats::cutree(hc_ward, k = 2)              # 切分為 K=2 群
+
+# 儲存高解析度樹狀圖
+png(file.path(out_dir, "fig12_hclust_dendrogram.png"), width = 1800, height = 950, res = 220)
+plot(hc_ward, labels = FALSE, hang = -1,              # 隱藏 569 個樣本標籤並齊底顯示
+     main = "階層式集群樹狀圖（Ward.D2，標準化歐氏距離，切 K = 2）", # 主標題
+     xlab = "569 筆腫瘤樣本（未輸入診斷標籤）", ylab = "合併高度 (Height)", sub = "")
+stats::rect.hclust(hc_ward, k = 2, border = c(col_teal, col_orange)) # 以青綠與橘紅框出兩群
+invisible(dev.off())                                  # 關閉圖片裝置
+
+# 同步於 HTML 中繪製
+plot(hc_ward, labels = FALSE, hang = -1,
+     main = "階層式集群樹狀圖（Ward.D2，標準化歐氏距離，切 K = 2）",
+     xlab = "569 筆腫瘤樣本（未輸入診斷標籤）", ylab = "合併高度 (Height)", sub = "")
+stats::rect.hclust(hc_ward, k = 2, border = c(col_teal, col_orange))
+
+# 建群後對照實際病理診斷（僅作事後解釋，非分類準確率）
+km2_tab <- table(Kmeans_Cluster = km_fits[[1]]$cluster, Diagnosis = clean_df$diagnosis) # K-means 交叉表
+hc2_tab <- table(WardD2_Cluster = hc_k2, Diagnosis = clean_df$diagnosis) # Ward.D2 交叉表
+
+write.csv(as.data.frame.matrix(km2_tab), file.path(out_dir, "cluster_km2_vs_diag.csv")) # 輸出交叉表
+write.csv(as.data.frame.matrix(hc2_tab), file.path(out_dir, "cluster_hc2_vs_diag.csv")) # 輸出交叉表
+
+kable(km2_tab, caption = "表 5：K-means (K=2) 非監督分群與實際診斷事後對照") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"), full_width = FALSE)
+kable(hc2_tab, caption = "表 6：Ward.D2 (K=2) 非監督分群與實際診斷事後對照") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"), full_width = FALSE)
+```
+
+# 監督式分類建模與比較（防洩漏設計）
+
+為確保評估公正且無資料洩漏（Data Leakage）：
+1. 採用 **70% 訓練集 / 30% 測試集 分層切分**（`caret::createDataPartition`），維持良性/惡性比例一致。
+2. 標準化平均與標準差、PCA 轉換矩陣、SVM 5-fold CV 調參皆**僅在訓練集內估計**，再套用至測試集。
+3. 統一以 **惡性 `M` 為陽性類別**計算指標；在醫學診斷情境中，**偽陰性（FN：實際惡性卻誤判為良性）**風險遠高於偽陽性（FP）。
+
+```{r split-and-prep}
+# ==============================================================================
+# 6.0 分層切分與防洩漏前處理（僅以訓練集估計 scaler 與 PCA）
+# ==============================================================================
+set.seed(2026)                                        # 固定切分隨機種子
+train_idx <- as.integer(caret::createDataPartition(   # 依 diagnosis 進行分層抽樣
+  y = clean_df$diagnosis,                             # 分層依據欄位
+  p = 0.70,                                           # 保留 70% 作為訓練集
+  list = FALSE                                        # 回傳索引矩陣並轉為整數向量
+))
+
+train_raw <- clean_df[train_idx, ]                    # 切出訓練集（約 399 筆）
+test_raw  <- clean_df[-train_idx, ]                   # 切出獨立測試集（約 170 筆）
+
+cat("訓練集筆數：", nrow(train_raw), "| 分布：")       # 輸出訓練集筆數
+print(table(train_raw$diagnosis))                     # 輸出訓練集類別分布
+cat("測試集筆數：", nrow(test_raw), "| 分布：")        # 輸出測試集筆數
+print(table(test_raw$diagnosis))                      # 輸出測試集類別分布
+
+# 僅用訓練集計算各特徵平均數與標準差（嚴格防資料洩漏）
+tr_mean <- apply(train_raw[, feature_cols], 2, mean)  # 訓練集平均向量
+tr_sd   <- apply(train_raw[, feature_cols], 2, sd)    # 訓練集標準差向量
+
+train_x_sc <- scale(train_raw[, feature_cols], center = tr_mean, scale = tr_sd) # 標準化訓練集
+test_x_sc  <- scale(test_raw[, feature_cols],  center = tr_mean, scale = tr_sd) # 用訓練集參數標準化測試集
+
+train_df_sc <- data.frame(diagnosis = train_raw$diagnosis, train_x_sc) # 合併標籤與標準化訓練特徵
+test_df_sc  <- data.frame(diagnosis = test_raw$diagnosis,  test_x_sc)  # 合併標籤與標準化測試特徵
+
+# 僅用訓練集建立 PCA，挑選累積變異達 95% 的主成分數
+pca_tr <- stats::prcomp(train_x_sc, center = FALSE, scale. = FALSE) # 在訓練集估計 PCA
+cum_var_tr <- cumsum(pca_tr$sdev^2) / sum(pca_tr$sdev^2) # 計算訓練集累積變異
+n_pc95 <- which(cum_var_tr >= 0.95)[1]                # 找出 >=95% 所需主成分數
+cat("訓練集 PCA 保留 >=95% 變異所需主成分數：", n_pc95, "\n") # 印出主成分數
+
+train_df_pca <- data.frame(                           # 建立 PCA 訓練資料框
+  diagnosis = train_raw$diagnosis,                    # 診斷標籤
+  stats::predict(pca_tr, newdata = train_x_sc)[, 1:n_pc95] # 投影後的前 n_pc95 個主成分
+)
+test_df_pca <- data.frame(                            # 建立 PCA 測試資料框
+  diagnosis = test_raw$diagnosis,                     # 診斷標籤
+  stats::predict(pca_tr, newdata = test_x_sc)[, 1:n_pc95] # 用訓練集 PCA 投影測試集
+)
+
+# 定義統一評估函數（惡性 M 為陽性類別）
+calc_metrics <- function(actual, pred_class, pred_prob_M = NULL) {
+  pred_class <- factor(pred_class, levels = c("B", "M")) # 確保因子水準一致
+  actual     <- factor(actual,     levels = c("B", "M")) # 確保實際值水準一致
+  tab <- table(Pred = pred_class, Actual = actual)    # 建立混淆矩陣（列=預測、欄=實際）
+  tp <- tab["M", "M"]                                 # 真陽性：實際惡性且預測惡性
+  fp <- tab["M", "B"]                                 # 偽陽性：實際良性但誤判惡性
+  fn <- tab["B", "M"]                                 # 偽陰性：實際惡性但漏判良性（高風險！）
+  tn <- tab["B", "B"]                                 # 真陰性：實際良性且預測良性
+
+  acc  <- (tp + tn) / sum(tab)                        # 正確率 Accuracy
+  sens <- tp / (tp + fn)                              # 敏感度 / 召回率 Sensitivity (Recall)
+  spec <- tn / (tn + fp)                              # 特異度 Specificity
+  prec <- ifelse((tp + fp) == 0, 0, tp / (tp + fp))   # 精確率 Precision (PPV)
+  f1   <- ifelse((prec + sens) == 0, 0, 2 * prec * sens / (prec + sens)) # F1 分數
+  auc_val <- if (!is.null(pred_prob_M)) {             # 若提供惡性機率則計算 ROC-AUC
+    as.numeric(pROC::auc(pROC::roc(actual, pred_prob_M, levels = c("B", "M"), direction = "<", quiet = TRUE)))
+  } else {                                            # 若無機率則回傳 NA
+    NA_real_
+  }
+
+  c(                                                  # 回傳具名數值向量
+    Accuracy    = round(acc, 4),
+    Sensitivity = round(sens, 4),
+    Specificity = round(spec, 4),
+    Precision   = round(prec, 4),
+    F1_Score    = round(f1, 4),
+    ROC_AUC     = round(auc_val, 4),
+    FN_Count    = as.integer(fn),
+    FP_Count    = as.integer(fp)
+  )
+}
+```
+
+## 基準與邊界分類模型（LDA / QDA / SVM）
+
+```{r models-lda-qda-svm}
+# ==============================================================================
+# 6.1 訓練 LDA、QDA、Linear SVM 與 RBF SVM（搭配 5-fold CV 調參）
+# ==============================================================================
+# (1) LDA（原始 30 標準化特徵 & PCA 95% 特徵）
+fit_lda_raw <- MASS::lda(diagnosis ~ ., data = train_df_sc)  # 原始標準化特徵 LDA
+fit_lda_pca <- MASS::lda(diagnosis ~ ., data = train_df_pca) # PCA 特徵 LDA
+
+# (2) QDA（原始 30 標準化特徵 & PCA 95% 特徵）
+fit_qda_raw <- MASS::qda(diagnosis ~ ., data = train_df_sc)  # 原始標準化特徵 QDA
+fit_qda_pca <- MASS::qda(diagnosis ~ ., data = train_df_pca) # PCA 特徵 QDA
+
+# (3) Linear SVM（訓練集內 5-fold CV 挑選最佳 cost）
+set.seed(2026)                                        # 固定 CV 折分種子
+tune_svm_lin <- e1071::tune.svm(                      # 網格搜尋最佳 cost
+  diagnosis ~ ., data = train_df_sc,                  # 僅使用標準化訓練集
+  kernel = "linear",                                  # 線性核函數
+  cost = c(0.01, 0.1, 1, 10),                         # 候選懲罰係數
+  probability = TRUE,                                 # 啟用機率輸出以計算 ROC-AUC
+  scale = FALSE,                                      # 已手動標準化，關閉內部縮放
+  tunecontrol = e1071::tune.control(cross = 5)        # 使用 5-fold 交叉驗證
+)
+fit_svm_lin <- tune_svm_lin$best.model                # 取出最佳線性 SVM 模型
+
+# (4) RBF SVM（訓練集內 5-fold CV 挑選最佳 cost 與 gamma）
+set.seed(2026)                                        # 固定 CV 折分種子
+tune_svm_rbf <- e1071::tune.svm(                      # 網格搜尋 cost 與 gamma
+  diagnosis ~ ., data = train_df_sc,                  # 僅使用標準化訓練集
+  kernel = "radial",                                  # 高斯徑向基核函數 RBF
+  cost = c(0.5, 1, 5, 10),                            # 候選懲罰係數
+  gamma = c(0.005, 0.01, 0.03, 0.05),                 # 候選核寬度參數
+  probability = TRUE,                                 # 啟用機率輸出
+  scale = FALSE,                                      # 已手動標準化
+  tunecontrol = e1071::tune.control(cross = 5)        # 使用 5-fold 交叉驗證
+)
+fit_svm_rbf <- tune_svm_rbf$best.model                # 取出最佳 RBF SVM 模型
+
+cat("Linear SVM 最佳參數: cost =", tune_svm_lin$best.parameters$cost, "\n") # 顯示最佳參數
+cat("RBF SVM 最佳參數: cost =", tune_svm_rbf$best.parameters$cost,          # 顯示最佳參數
+    "| gamma =", tune_svm_rbf$best.parameters$gamma, "\n")
+```
+
+## 決策樹與剪枝（較大樹 / 預剪枝 / 1-SE 後剪枝）
+
+```{r models-decision-tree, fig.width=9.5, fig.height=5.2}
+# ==============================================================================
+# 6.2 決策樹 rpart：比較較大樹、預剪枝樹與 1-SE 交叉驗證後剪枝樹
+# ==============================================================================
+# (A) 較大樹（放寬複雜度限制，並執行 10-fold CV 計算 cptable）
+set.seed(2026)                                        # 固定 10-fold CV 隨機種子
+tree_unpruned <- rpart::rpart(                        # 建立未剪枝較大樹
+  diagnosis ~ ., data = train_raw,                    # 決策樹不受尺度影響，直接使用原尺度訓練集
+  method = "class",                                   # 分類任務
+  parms = list(split = "gini"),                       # 使用 Gini 不純度作為分裂準則
+  control = rpart::rpart.control(                     # 控制樹生長條件
+    cp = 0, minsplit = 2, minbucket = 1,              # 盡可能完整生長
+    maxdepth = 30, xval = 10                          # 最大深度 30、10-fold 交叉驗證
+  )
+)
+
+# (B) 預剪枝樹（限制最大深度與最小分裂樣本數）
+tree_pre <- rpart::rpart(                             # 建立預剪枝樹
+  diagnosis ~ ., data = train_raw,                    # 使用原尺度訓練集
+  method = "class",                                   # 分類任務
+  parms = list(split = "gini"),                       # Gini 準則
+  control = rpart::rpart.control(                     # 預先限制複雜度
+    maxdepth = 3, minsplit = 10, minbucket = 3,       # 深度上限 3
+    cp = 0.01, xval = 0                               # 最小改善量 0.01
+  )
+)
+
+# (C) 依 1-SE 法則執行後剪枝
+cp_tab <- tree_unpruned$cptable                       # 取得複雜度參數表
+i_min  <- which.min(cp_tab[, "xerror"])               # 找出最小 CV 相對誤差列
+limit_1se <- cp_tab[i_min, "xerror"] + cp_tab[i_min, "xstd"] # 計算 1-SE 門檻值
+i_1se  <- which(cp_tab[, "xerror"] <= limit_1se)[1]   # 挑出門檻內最簡單的樹
+cp_1se <- cp_tab[i_1se, "CP"]                         # 取得對應的 CP 值
+tree_post <- rpart::prune(tree_unpruned, cp = cp_1se) # 執行後剪枝
+
+cat(sprintf("1-SE 後剪枝選定 CP = %.6f | 葉節點數：較大樹 = %d, 預剪枝 = %d, 後剪枝 = %d\n",
+            cp_1se,
+            sum(tree_unpruned$frame$var == "<leaf>"),
+            sum(tree_pre$frame$var == "<leaf>"),
+            sum(tree_post$frame$var == "<leaf>")))
+
+# 繪製並儲存 CP 圖
+png(file.path(out_dir, "fig13_dt_cp.png"), width = 1600, height = 900, res = 220)
+rpart::plotcp(tree_unpruned, main = "決策樹 CP 交叉驗證圖（虛線為 1-SE 門檻）")
+invisible(dev.off())
+rpart::plotcp(tree_unpruned, main = "決策樹 CP 交叉驗證圖（虛線為 1-SE 門檻）")
+
+# 繪製並儲存 1-SE 後剪枝決策樹規則圖
+png(file.path(out_dir, "fig14_dt_tree.png"), width = 1800, height = 1000, res = 220)
+rpart.plot::rpart.plot(                               # 使用 rpart.plot 美化樹圖
+  tree_post, type = 2, extra = 104,                   # 顯示分類標籤、各類機率與樣本佔比
+  fallen.leaves = TRUE, box.palette = "BuGn",         # 葉節點齊底與色盤
+  shadow.col = "gray", cex = 0.85,                    # 陰影與字級
+  main = "1-SE 後剪枝決策樹分類規則圖"                 # 圖表標題
+)
+invisible(dev.off())
+rpart.plot::rpart.plot(
+  tree_post, type = 2, extra = 104, fallen.leaves = TRUE,
+  box.palette = "BuGn", shadow.col = "gray", cex = 0.85,
+  main = "1-SE 後剪枝決策樹分類規則圖"
+)
+```
+
+## 集成學習（Random Forest & XGBoost）
+
+```{r models-ensemble, fig.width=10, fig.height=4.8}
+# ==============================================================================
+# 6.3 訓練 Random Forest（500 棵樹）與 XGBoost（二元邏輯損失）
+# ==============================================================================
+# (1) Random Forest
+set.seed(2026)                                        # 固定隨機種子
+fit_rf <- randomForest::randomForest(                 # 建立隨機森林模型
+  diagnosis ~ ., data = train_raw,                    # 使用原尺度訓練集
+  ntree = 500,                                        # 建立 500 棵決策樹
+  importance = TRUE                                   # 計算特徵重要性指標
+)
+oob_err <- tail(fit_rf$err.rate[, "OOB"], 1)          # 取出第 500 棵樹時之最終 OOB 誤差
+cat(sprintf("Random Forest 最終 OOB 誤差率 = %.2f%%\n", 100 * oob_err)) # 印出 OOB 誤差
+
+# 繪製並儲存 OOB 誤差收斂曲線
+oob_df <- data.frame(                                 # 整理前 500 棵樹誤差紀錄
+  trees = 1:nrow(fit_rf$err.rate),                    # 樹的數量
+  OOB = 100 * fit_rf$err.rate[, "OOB"],               # 整體 OOB 誤差率 %
+  B = 100 * fit_rf$err.rate[, "B"],                   # 良性類別誤差率 %
+  M = 100 * fit_rf$err.rate[, "M"]                    # 惡性類別誤差率 %
+) %>% tidyr::pivot_longer(-trees, names_to = "Type", values_to = "Error_Pct")
+
+p_oob <- ggplot(oob_df, aes(x = trees, y = Error_Pct, color = Type)) + # 繪製誤差曲線
+  geom_line(linewidth = 0.85) +                       # 繪製折線
+  scale_color_manual(values = c("OOB" = col_navy, "B" = col_teal, "M" = col_orange),
+                     labels = c("OOB" = "整體 OOB", "B" = "良性 (B)", "M" = "惡性 (M)")) +
+  labs(                                               # 標題與軸標籤
+    title = "Random Forest 隨樹數量增加之 OOB 誤差收斂曲線", # 主標題
+    subtitle = sprintf("500 棵樹時整體 OOB 誤差收斂至 %.2f%%（與獨立測試集為不同評估來源）", 100 * oob_err),
+    x = "決策樹數量 (ntree)", y = "誤差率（%）", color = "誤差類別" # 軸標籤
+  )
+save_gg(p_oob, "fig15_rf_oob.png", width = 8.8, height = 4.6) # 存檔並顯示
+
+# (2) XGBoost（二元分類，相容 xgboost 2.x / 3.x API）
+y_train_num <- as.numeric(train_raw$diagnosis == "M") # 標籤轉數值：B=0, M=1
+y_test_num  <- as.numeric(test_raw$diagnosis == "M")  # 測試集標籤轉數值
+
+dtrain <- xgboost::xgb.DMatrix(                       # 建立 XGBoost 專用訓練資料矩陣
+  data = as.matrix(train_raw[, feature_cols]),        # 30 維特徵矩陣
+  label = y_train_num                                 # 二元目標標籤 (0/1)
+)
+dtest <- xgboost::xgb.DMatrix(                        # 建立 XGBoost 專用測試資料矩陣
+  data = as.matrix(test_raw[, feature_cols]),         # 30 維特徵矩陣
+  label = y_test_num                                  # 二元目標標籤 (0/1)
+)
+
+set.seed(2026)                                        # 固定隨機種子
+xgb_params <- list(                                   # 設定 XGBoost 超參數
+  objective = "binary:logistic",                      # 二元羅吉斯迴歸輸出機率
+  eval_metric = "logloss",                            # 評估指標使用 logloss
+  max_depth = 3,                                      # 單棵樹最大深度 3（控制過擬合）
+  eta = 0.08,                                         # 學習率 0.08
+  subsample = 0.8,                                    # 樣本抽樣比例 80%
+  colsample_bytree = 0.8                              # 特徵抽樣比例 80%
+)
+
+fit_xgb <- xgboost::xgb.train(                        # 訓練 XGBoost 模型
+  params = xgb_params,                                # 傳入參數清單
+  data = dtrain,                                      # 傳入訓練 DMatrix
+  nrounds = 120,                                      # 疊代 120 輪
+  verbose = 0                                         # 關閉訓練過程訊息輸出
+)
+
+# 繪製並儲存 Random Forest vs. XGBoost Top 10 特徵重要性並列圖
+rf_imp <- randomForest::importance(fit_rf)[, "MeanDecreaseGini"] # 取出 RF Gini 重要性
+rf_imp_df <- data.frame(                              # 正規化為百分比方便比較
+  feature = names(rf_imp),                            # 特徵名
+  score = 100 * as.numeric(rf_imp) / sum(rf_imp),     # 轉百分比
+  model = "Random Forest (Gini 占比 %)"               # 模型標籤
+) %>% dplyr::slice_max(order_by = score, n = 10)      # 取前 10 名
+
+xgb_imp_raw <- xgboost::xgb.importance(               # 計算 XGBoost 特徵重要性
+  feature_names = feature_cols,                       # 明確傳入特徵名
+  model = fit_xgb                                     # 傳入已訓練模型
+)
+xgb_imp_df <- data.frame(                             # 正規化 XGBoost Gain 重要性
+  feature = xgb_imp_raw$Feature,                      # 特徵名
+  score = 100 * xgb_imp_raw$Gain / sum(xgb_imp_raw$Gain), # 轉百分比
+  model = "XGBoost (Gain 占比 %)"                     # 模型標籤
+) %>% dplyr::slice_max(order_by = score, n = 10)      # 取前 10 名
+
+imp_both <- dplyr::bind_rows(rf_imp_df, xgb_imp_df)   # 合併兩模型前 10 名特徵
+
+p_imp <- ggplot(imp_both, aes(x = reorder(feature, score), y = score, fill = model)) + # 繪製並列圖
+  geom_col(width = 0.65) +                            # 繪製長條
+  geom_text(aes(label = sprintf("%.1f%%", score)), hjust = -0.12, size = 3.2) + # 標註百分比
+  coord_flip() +                                      # 橫向排列
+  facet_wrap(~ model, scales = "free_y") +            # 左右分面
+  scale_fill_manual(values = c(col_teal, col_orange), guide = "none") + # 配色
+  scale_y_continuous(expand = expansion(mult = c(0, 0.22))) + # 預留右側文字空間
+  labs(                                               # 標題與軸標籤
+    title = "集成學習 Top 10 特徵重要性比較：Random Forest vs. XGBoost", # 主標題
+    subtitle = "重要性反映模型預測貢獻（非因果推論）；worst 系列邊界凹陷與面積指標最受依賴", # 副標題
+    x = NULL, y = "正規化重要性占比（%）"              # 軸標籤
+  )
+save_gg(p_imp, "fig16_importance_rf_xgb.png", width = 10.5, height = 4.9) # 存檔並顯示
+```
+
+## 全模型測試集效能總比較
+
+```{r model-comparison}
+# ==============================================================================
+# 6.4 統一於獨立測試集評估全部 11 個模型（悪性 M 為陽性）
+# ==============================================================================
+# 取得各模型在測試集上的「預測類別」與「惡性機率 P(M)」
+p_lda_raw <- stats::predict(fit_lda_raw, test_df_sc)  # LDA Raw 預測物件
+p_lda_pca <- stats::predict(fit_lda_pca, test_df_pca) # LDA PCA 預測物件
+p_qda_raw <- stats::predict(fit_qda_raw, test_df_sc)  # QDA Raw 預測物件
+p_qda_pca <- stats::predict(fit_qda_pca, test_df_pca) # QDA PCA 預測物件
+
+p_svm_lin_obj <- stats::predict(fit_svm_lin, test_df_sc, probability = TRUE) # Linear SVM 預測
+p_svm_rbf_obj <- stats::predict(fit_svm_rbf, test_df_sc, probability = TRUE) # RBF SVM 預測
+
+p_dt_unp_cls  <- stats::predict(tree_unpruned, test_raw, type = "class") # 較大樹類別
+p_dt_unp_prob <- stats::predict(tree_unpruned, test_raw, type = "prob")[, "M"] # 較大樹機率
+p_dt_pre_cls  <- stats::predict(tree_pre,      test_raw, type = "class") # 預剪枝類別
+p_dt_pre_prob <- stats::predict(tree_pre,      test_raw, type = "prob")[, "M"] # 預剪枝機率
+p_dt_pst_cls  <- stats::predict(tree_post,     test_raw, type = "class") # 後剪枝類別
+p_dt_pst_prob <- stats::predict(tree_post,     test_raw, type = "prob")[, "M"] # 後剪枝機率
+
+p_rf_cls  <- stats::predict(fit_rf, test_raw, type = "class") # Random Forest 類別
+p_rf_prob <- stats::predict(fit_rf, test_raw, type = "prob")[, "M"] # Random Forest 機率
+
+p_xgb_prob <- stats::predict(fit_xgb, newdata = dtest) # XGBoost 惡性機率
+p_xgb_cls  <- factor(ifelse(p_xgb_prob >= 0.5, "M", "B"), levels = c("B", "M")) # 閾值 0.5 分類
+
+# 將所有模型預測結果收納於清單，方便批次計算指標與繪製 ROC
+model_preds <- list(
+  "LDA_Raw"      = list(cls = p_lda_raw$class, prob = p_lda_raw$posterior[, "M"]),
+  "LDA_PCA95"    = list(cls = p_lda_pca$class, prob = p_lda_pca$posterior[, "M"]),
+  "QDA_Raw"      = list(cls = p_qda_raw$class, prob = p_qda_raw$posterior[, "M"]),
+  "QDA_PCA95"    = list(cls = p_qda_pca$class, prob = p_qda_pca$posterior[, "M"]),
+  "SVM_Linear"   = list(cls = p_svm_lin_obj,   prob = attr(p_svm_lin_obj, "probabilities")[, "M"]),
+  "SVM_RBF"      = list(cls = p_svm_rbf_obj,   prob = attr(p_svm_rbf_obj, "probabilities")[, "M"]),
+  "DT_Unpruned"  = list(cls = p_dt_unp_cls,    prob = p_dt_unp_prob),
+  "DT_PrePruned" = list(cls = p_dt_pre_cls,    prob = p_dt_pre_prob),
+  "DT_Post1SE"   = list(cls = p_dt_pst_cls,    prob = p_dt_pst_prob),
+  "RandomForest" = list(cls = p_rf_cls,        prob = p_rf_prob),
+  "XGBoost"      = list(cls = p_xgb_cls,       prob = p_xgb_prob)
+)
+
+# 批次計算評估指標表
+metrics_mat <- t(sapply(model_preds, function(mp) {   # 逐模型呼叫 calc_metrics
+  calc_metrics(test_raw$diagnosis, mp$cls, mp$prob)   # 回傳 8 項評估指標
+}))
+metrics_df <- data.frame(Model = rownames(metrics_mat), metrics_mat, row.names = NULL) %>%
+  dplyr::arrange(desc(Sensitivity), desc(ROC_AUC), desc(Accuracy)) # 醫療優先排序：召回率 -> AUC -> 正確率
+
+write.csv(metrics_df, file.path(out_dir, "model_comparison_metrics.csv"), row.names = FALSE) # 輸出 CSV
+
+kable(metrics_df, caption = "表 7：11 種分類模型於獨立測試集之效能總比較（惡性 M 為陽性，依 Sensitivity 與 AUC 排序）") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"), full_width = TRUE)
+```
+
+```{r fig17-18-19, fig.width=10.2, fig.height=5.2}
+# ==============================================================================
+# 6.5 模型效能長條圖、ROC 曲線疊合圖與代表模型混淆矩陣
+# ==============================================================================
+# (1) 模型效能長條圖（Accuracy vs. Sensitivity vs. ROC_AUC）
+perf_long <- metrics_df %>%                           # 轉長格式供並排長條圖
+  dplyr::select(Model, Accuracy, Sensitivity, ROC_AUC) %>% # 選取三個核心指標
+  tidyr::pivot_longer(-Model, names_to = "Metric", values_to = "Score") # 寬轉長
+
+p_comp <- ggplot(perf_long, aes(x = reorder(Model, Score), y = Score, fill = Metric)) +
+  geom_col(position = position_dodge(width = 0.78), width = 0.72) + # 並排長條
+  coord_cartesian(ylim = c(0.85, 1.01)) +             # 聚焦 0.85–1.00 區間凸顯差異
+  scale_fill_manual(values = c("Accuracy" = col_navy, "Sensitivity" = col_orange, "ROC_AUC" = col_teal)) +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1)) + # 傾斜 X 軸標籤避免重疊
+  labs(                                               # 標題與軸標籤
+    title = "11 種分類模型測試集效能比較：Accuracy / Sensitivity / ROC-AUC", # 主標題
+    subtitle = "整合線性/二次判別、SVM、決策樹剪枝與集成學習，整體區辨度優異", # 副標題
+    x = NULL, y = "分數（聚焦 0.85–1.00）", fill = "評估指標" # 標籤
+  )
+save_gg(p_comp, "fig17_model_comparison.png", width = 10.2, height = 5.2) # 存檔並顯示
+
+# (2) 挑選 5 個代表性模型繪製 ROC 曲線疊合圖
+roc_models <- c("LDA_Raw", "SVM_Linear", "SVM_RBF", "RandomForest", "XGBoost") # 代表模型
+roc_colors <- c("LDA_Raw" = col_slate, "SVM_Linear" = col_purple,
+                "SVM_RBF" = col_navy, "RandomForest" = col_teal, "XGBoost" = col_orange)
+
+roc_df <- lapply(roc_models, function(nm) {           # 計算各模型 ROC 曲線座標
+  r <- pROC::roc(test_raw$diagnosis, model_preds[[nm]]$prob, # 建立 ROC 物件
+                 levels = c("B", "M"), direction = "<", quiet = TRUE)
+  data.frame(                                         # 整理 FPR 與 TPR
+    FPR = 1 - r$specificities,                        # 偽陽性率 1 - Specificity
+    TPR = r$sensitivities,                            # 真陽性率 Sensitivity
+    label = sprintf("%s (AUC = %.4f)", nm, as.numeric(pROC::auc(r))), # 圖例含 AUC
+    model = nm
+  )
+}) %>% dplyr::bind_rows()
+
+roc_palette <- setNames(roc_colors[roc_models], unique(roc_df$label)) # 對應圖例顏色
+
+p_roc <- ggplot(roc_df, aes(x = FPR, y = TPR, color = label)) + # 建立 ROC 圖
+  geom_line(linewidth = 1.05, alpha = 0.9) +          # 繪製曲線
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "gray60") + # 隨機猜測基準線
+  scale_color_manual(values = roc_palette) +          # 套用顏色
+  coord_cartesian(xlim = c(0, 0.25), ylim = c(0.75, 1.0)) + # 放大左上角高表現區域
+  labs(                                               # 標題與軸標籤
+    title = "代表性分類模型 ROC 曲線疊合圖（放大左上角高靈敏區域）", # 主標題
+    subtitle = "越貼近左上角代表同時具備高惡性召回率（低漏診）與低偽陽性率", # 副標題
+    x = "偽陽性率 (1 - Specificity)", y = "真陽性率 (Sensitivity / Recall)", color = "模型與 AUC"
+  )
+save_gg(p_roc, "fig18_roc_curves.png", width = 8.8, height = 5.2) # 存檔並顯示
+
+# (3) 最佳模型（排序第 1 名）與 1-SE 後剪枝決策樹之混淆矩陣熱圖
+best_name <- metrics_df$Model[1]                      # 取得排序第一名模型名稱
+cm_models <- unique(c(best_name, "DT_Post1SE"))       # 同時對照第一名與可解釋決策樹
+cm_df <- lapply(cm_models, function(nm) {             # 整理混淆矩陣格子資料
+  tab <- as.data.frame(table(Pred = model_preds[[nm]]$cls, Actual = test_raw$diagnosis)) # 轉資料框
+  tab$Model <- ifelse(nm == best_name, paste0(nm, "（推薦代表模型）"), paste0(nm, "（高可解釋基準）")) # 標題
+  tab
+}) %>% dplyr::bind_rows()
+
+p_cm <- ggplot(cm_df, aes(x = Actual, y = Pred, fill = Freq)) + # 建立混淆矩陣熱圖
+  geom_tile(color = "white", linewidth = 1.2) +       # 繪製方格
+  geom_text(aes(label = Freq), size = 7, fontface = "bold", color = col_navy) + # 中央大字顯示樣本數
+  facet_wrap(~ Model, ncol = 2) +                     # 左右並列兩張混淆矩陣
+  scale_fill_gradient(low = "#EDF6F6", high = "#4DA6A8") + # 柔和青綠漸層
+  theme(legend.position = "none") +                   # 數字已直接標記，省略圖例
+  labs(                                               # 標題與軸標籤
+    title = "獨立測試集混淆矩陣對照（列 = 預測，欄 = 實際；M 為陽性）", # 主標題
+    subtitle = "關注左下格（Pred=B, Actual=M）即為高風險的偽陰性漏診筆數 (FN)", # 副標題
+    x = "實際診斷 (Actual)", y = "模型預測 (Prediction)" # 軸標籤
+  )
+save_gg(p_cm, "fig19_confusion_matrices.png", width = 8.6, height = 4.4) # 存檔並顯示
+```
+
+# 方法論反思與研究限制
+
+1. **為何不將 CNN / RNN / SARIMA 強行套用至本資料集？**
+   - 本課程後半段介紹了 **CNN（影像辨識）**、**RNN / LSTM（時間序列）**與 **SARIMA（季節性時序預測）**。然而 `archive/data.csv` 屬於**橫斷面表格型數值資料（Tabular Cross-Sectional Data）**，既非原始像素矩陣也無時間先後順序。
+   - 正確的資料科學實務應「依資料型態選方法」；本資料集的 30 個特徵原本確實是從細針抽吸數位化影像手動萃取出的幾何量測（與 CNN 自動萃取邊緣/形狀特徵的概念可相互呼應），但在此表格格式上不應強行套用卷積或遞迴模型。
+2. **臨床診斷代價（FN vs. FP）**：單看 Accuracy 可能忽略少數惡性腫瘤被漏判的風險，因此本報告與簡報統一強調 **Sensitivity（Recall）** 與 **偽陰性數 FN**，實務上亦可進一步調降分類閾值（例如由 `0.5` 降至 `0.35`）以換取更高召回率。
+3. **單一切分與樣本量限制**：`N = 569` 屬中小規模資料集，單次 70/30 分層切分之測試集僅約 170 筆，一兩筆誤差即會影響約 0.6% 正確率；未來可改採 **重複分層 K-fold 交叉驗證（Repeated Stratified CV）** 並納入外部臨床世代驗證。
+4. **特徵共線性影響**：`radius`、`perimeter`、`area` 高度相關，對線性模型係數與單一樹的特徵重要性解讀可能造成分散效應（不可解讀為因果關係）。
+
+# 結論與可重現環境紀錄
+
+- **資料品質**：成功辨識並移除尾端逗號導致的 `Unnamed: 32` 全空白欄與無預測意義的 `id`；確認 6 個凹陷特徵的 13 筆 `0` 值為平滑細胞核之真實幾何測量，並建立防洩漏的中位數填補示範函數。
+- **探索與降維**：`concave_points_mean`、`perimeter_worst`、`radius_mean`、`area_mean` 等指標在良性與惡性間具顯著統計差異（校正後 p < 0.001）；PCA 僅需少量主成分即可捕捉超過 95% 的總變異，t-SNE 與 UMAP 亦清楚呈現良/惡性主結構。
+- **集群分析**：在標準化空間中，非監督式 K-means 與 Ward.D2 不使用任何診斷標籤即可高度對應良性／惡性群體；未標準化原尺度會因 `area_worst` 主導距離而降低分群品質。
+- **監督式分類**：所有核心分類模型在獨立測試集上皆展現極佳表現，詳見表 7 與 `outputs/model_comparison_metrics.csv`。
+
+```{r session-info}
+# ==============================================================================
+# 8.1 輸出 R 版本與套件版本紀錄（確保未來可重現）
+# ==============================================================================
+utils::sessionInfo()                                  # 顯示完整執行環境與套件版本
+```
